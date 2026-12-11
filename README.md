@@ -69,7 +69,7 @@ Or straight from GitHub without cloning, which is where a project's `requirement
 git tag `vX.Y.Z` equal to `labkit.__version__`; it is not on PyPI):
 
 ```bash
-pip install "rag-labkit[env] @ git+https://github.com/MumuKim0212/rag-labkit.git@v0.1.9"
+pip install "rag-labkit[env] @ git+https://github.com/MumuKim0212/rag-labkit.git@v0.1.10"
 ```
 
 ## Start a project

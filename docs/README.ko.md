@@ -61,7 +61,7 @@ pip install -e ".[env]"     # python-dotenv도 설치해 프로젝트의 .env를
 클론하지 않고 GitHub에서 바로 설치할 수도 있다. 프로젝트의 `requirements.txt`가 가리키는 곳이다(릴리스는 `labkit.__version__`과 같은 git 태그 `vX.Y.Z`이고, PyPI에는 올리지 않는다):
 
 ```bash
-pip install "rag-labkit[env] @ git+https://github.com/MumuKim0212/rag-labkit.git@v0.1.9"
+pip install "rag-labkit[env] @ git+https://github.com/MumuKim0212/rag-labkit.git@v0.1.10"
 ```
 
 ## 프로젝트 시작
