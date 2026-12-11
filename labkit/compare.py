@@ -18,6 +18,7 @@ import json
 import math
 from pathlib import Path
 
+from .cost import price_differences
 from .eval import load_jsonl, load_summary, to_map
 from .eval.paired import compare, report
 from .freeze import changed_since
@@ -80,8 +81,10 @@ def compare_experiments(a: str, b: str, *, metric: str | None = None, max_score:
     if differ:  # e.g. the golden file list or the behavior table changed between them
         lines.insert(0, f"WARNING: {a} and {b} were scored under different labkit.yaml settings ({', '.join(differ)}): "
                         "the questions, the scale or the status rules differ, so the difference may not come from the system.")
-    if sa.get("pricing_hash") and sb.get("pricing_hash") and sa["pricing_hash"] != sb["pricing_hash"]:
-        lines.insert(0, f"WARNING: {a} and {b} were costed from different configs/pricing.yaml versions: "
+    repriced = price_differences(sa, sb)  # the prices of the models both used; the whole file for an older summary
+    if repriced is not None:
+        named = f" ({'; '.join(repriced)})" if repriced else ""
+        lines.insert(0, f"WARNING: {a} and {b} were costed from different configs/pricing.yaml versions{named}: "
                         "the cost lines below are not comparable.")
     if bool(sa.get("retrieval_only")) != bool(sb.get("retrieval_only")):  # as the report does (harness._other_kind)
         answer, retrieval = (a, b) if sb.get("retrieval_only") else (b, a)

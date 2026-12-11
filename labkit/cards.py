@@ -4,9 +4,11 @@ Sections 1–4 (hypothesis, measurement, go/no-go criteria, LLM budget) are writ
 criteria cannot be fitted to the outcome. labkit enforces what code can:
 
 - A run of a variant config (one whose `changed` is not empty) needs the card named by `card:` in the config,
-  and sections 1–4 of that card must have no template placeholders left. The baseline and noise reruns use the
-  baseline config (`changed` is empty), so they are exempt; a smoke test (`--limit` up to SMOKE_LIMIT) is exempt,
-  and for that reason it is kept apart: its rows are logged but belong to no result (labkit.eval.runlog.is_smoke).
+  and sections 1–4 of that card must have no template placeholders left (an italic span or a blank like `__`; text
+  in code spans, double quotes or a closed fenced block quotes a blank and is not read as one). The baseline and
+  noise reruns use the baseline config (`changed` is empty), so they are exempt; a smoke test (`--limit` up to
+  SMOKE_LIMIT) is exempt, and for that reason it is kept apart: its rows are logged but belong to no result
+  (labkit.eval.runlog.is_smoke).
 - The hash of sections 1–4 is recorded when a run starts. `labkit evaluate` compares the oldest hash recorded for
   that card, by any experiment (this machine's run log and the committed summaries), with the card as it is now
   and warns if sections 1–4 were edited since: code cannot prove they were written first, but it can show they
@@ -31,7 +33,15 @@ from pathlib import Path
 SMOKE_LIMIT = 3
 SECTION = re.compile(r"^## (\d+)\. ", re.MULTILINE)
 # Template placeholders: an _italic span_ (not an identifier like dev_004_x) or a blank like `__`.
-PLACEHOLDER = re.compile(r"(?<![\w`])_(?=\S)[^_\n]*?(?<=\S)_(?![\w`])|(?<!\w)__+(?!\w)")
+ITALIC = re.compile(r"(?<![\w`])_(?=\S)[^_\n]*?(?<=\S)_(?![\w`])")
+BLANK = re.compile(r"(?<!\w)__+(?!\w)")
+# What is card prose and what is not. Text that quotes a blank (a `___` in a code span, a "___ 원" in double quotes,
+# a form in a fenced block) is not a blank left unfilled: the template writes its blanks bare, inside an italic
+# span, never inside backticks or double quotes (tests/test_gates.py checks that). A fenced block is read only when
+# it is closed. Double quotes hide a blank, not an italic span: `"_title_"` is still an unwritten title.
+FENCE = re.compile(r"^[ \t]*```[^\n]*\n.*?^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+CODE_SPAN = re.compile(r"`[^`\n]*`")
+QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”")
 SECTION_NAMES = {1: "Hypothesis", 2: "Measurement", 3: "Go/no-go criteria", 4: "LLM budget"}
 
 
@@ -39,6 +49,20 @@ def sections(text: str) -> dict[int, str]:
     marks = list(SECTION.finditer(text))
     return {int(m.group(1)): text[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(text)]
             for i, m in enumerate(marks)}
+
+
+def _mask(pattern: re.Pattern, text: str) -> str:
+    """`text` with what `pattern` matches replaced by letters of the same length, so a match found in the masked
+    text sits at the same place in the original."""
+    return pattern.sub(lambda m: "x" * len(m.group()), text)
+
+
+def placeholder_in(line: str) -> str | None:
+    """The first template placeholder in one line of card text (an italic span or a blank), as written, or None.
+    Code spans are not read at all; double-quoted text is not read for blanks."""
+    prose = _mask(CODE_SPAN, line)
+    found = ITALIC.search(prose) or BLANK.search(_mask(QUOTED, prose))
+    return line[found.start():found.end()] if found else None
 
 
 def problems(path: Path) -> list[str]:
@@ -49,12 +73,15 @@ def problems(path: Path) -> list[str]:
         if number not in found:
             out.append(f"section {number} ({name}) is missing")
             continue
-        bullets = [line.strip() for line in found[number].splitlines() if line.strip().startswith("- ")]
-        left = [b for b in bullets if PLACEHOLDER.search(b)]
+        text = FENCE.sub("", found[number])  # a fenced block quotes text; its lines are not the card's bullets
+        bullets = [line.strip() for line in text.splitlines() if line.strip().startswith("- ")]
+        left = [(b, hit) for b in bullets if (hit := placeholder_in(b))]
         if not bullets:
             out.append(f"section {number} ({name}) has no content")
         elif left:
-            out.append(f"section {number} ({name}) still has placeholders: {left[0][:70]}")
+            line, hit = left[0]
+            cut = "" if line.find(hit) < 70 else f" … (read as a placeholder: {hit[:40]!r})"  # the line is cut at 70
+            out.append(f"section {number} ({name}) still has placeholders: {line[:70]}{cut}")
     return out
 
 
@@ -94,7 +121,7 @@ def gates_problem(path: Path) -> str | None:
         if not match:
             continue
         answer = match.group(1).strip()
-        if not answer or PLACEHOLDER.search(answer):
+        if not answer or placeholder_in(answer):
             return "the `Gates passed?` line of section 5 is not filled in"
         if answer.casefold().startswith(("yes", "n/a")):
             return None

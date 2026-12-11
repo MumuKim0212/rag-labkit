@@ -5,7 +5,8 @@ after results are seen; if the criteria turn out to be wrong, say so in section 
 what makes the decision trustworthy.
 Sections 1–4 are read from the lines that start with `- `: other lines are ignored, a section with no such line
 counts as empty, and a line that still holds a template placeholder (an italic span or a blank like two underscores)
-stops `labkit run`.
+stops `labkit run`. To quote a blank in the text, put it in backticks or double quotes, or in a fenced block: those
+are not read as placeholders.
 Fill sections 5–7 as results arrive. Section 6 stays empty if the gates in section 5 fail: `labkit run` refuses an
 answer run (not a smoke test) until the `Gates passed?` line says `yes`, or `n/a` for an answer-step change.
 Keep guide comment in place after filling in.

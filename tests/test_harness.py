@@ -1248,6 +1248,73 @@ def test_costs_computed_from_different_price_tables_are_flagged_in_compare(proje
     assert "WARNING" not in without_small_n(compare_experiments("dev_a", "dev_a"))
 
 
+def _evaluated_under(project, prices_text, name):
+    """Run, grade and evaluate `name` with configs/pricing.yaml holding `prices_text`."""
+    write(project / "configs" / "pricing.yaml", prices_text)
+    run_experiment(load_config(project / "configs" / "baseline.yaml"), "dev", experiment=name, system=FakeSystem())
+    grade_experiment(name)
+    return evaluate_experiment(name)
+
+
+PRICES_YAML = "models:\n  m: {input: 0.75, output: 3.75}\n  j: {input: 0.75, output: 3.75}\n"
+
+
+def test_f_the_summary_records_the_prices_it_was_costed_with(project):
+    summary = _evaluated_under(project, PRICES_YAML + "  unused: {input: 9, output: 9}\n", "dev_a")
+    assert summary["prices_used"] == {"j": {"input": 0.75, "output": 3.75}, "m": {"input": 0.75, "output": 3.75}}
+    assert summary["pricing_hash"]                                       # the whole-file hash is still recorded
+
+
+def test_f_a_new_model_entry_or_a_comment_in_pricing_yaml_is_not_a_price_change(project):
+    a = _evaluated_under(project, PRICES_YAML, "dev_a")
+    b = _evaluated_under(project, "# 2026-12: added the embedding model\n" + PRICES_YAML + "  e: {input: 0.20}\n", "dev_b")
+    assert a["pricing_hash"] != b["pricing_hash"]                         # the file did change
+    assert "WARNING" not in without_small_n(compare_experiments("dev_a", "dev_b"))
+
+
+def test_f_a_changed_price_of_a_model_both_used_is_flagged_by_name(project):
+    _evaluated_under(project, PRICES_YAML, "dev_a")
+    _evaluated_under(project, "models:\n  m: {input: 1.5, output: 7.5}\n  j: {input: 0.75, output: 3.75}\n", "dev_b")
+    text = compare_experiments("dev_a", "dev_b")
+    assert "WARNING: dev_a and dev_b were costed from different configs/pricing.yaml versions (m: 0.75/3.75 vs 1.5/7.5)" in text
+    assert "j:" not in text.split("the cost lines")[0]                    # the model whose price did not change is not named
+
+
+def test_f_a_model_only_one_side_used_is_no_reason_to_warn(project):
+    a = _evaluated_under(project, PRICES_YAML, "dev_a")
+    # the second result was costed with the same two models; a third model's price is edited without being used
+    _evaluated_under(project, "models:\n  m: {input: 0.75, output: 3.75}\n  j: {input: 0.75, output: 3.75}\n"
+                              "  other: {input: 5, output: 5}\n", "dev_b")
+    assert "other" not in a["prices_used"]
+    assert "WARNING" not in without_small_n(compare_experiments("dev_a", "dev_b"))
+
+
+def test_f_a_result_without_prices_used_is_compared_by_the_whole_file_as_before(project):
+    _evaluated_under(project, PRICES_YAML, "dev_a")
+    _evaluated_under(project, PRICES_YAML + "  e: {input: 0.20}\n", "dev_b")
+    folder = project / "results" / "dev_a"
+    old = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    del old["prices_used"]                                               # a summary written by an older labkit
+    (folder / "summary.json").write_text(json.dumps(old), encoding="utf-8")
+    text = compare_experiments("dev_a", "dev_b")
+    assert "WARNING: dev_a and dev_b were costed from different configs/pricing.yaml versions:" in text    # no names to give
+
+
+def test_f_the_report_marks_a_repriced_experiment_only_for_a_price_both_used(project):
+    _evaluated_under(project, PRICES_YAML, "dev_a")
+    _evaluated_under(project, "# a note\n" + PRICES_YAML + "  e: {input: 0.20}\n", "dev_b")
+    _evaluated_under(project, "models:\n  m: {input: 1.5, output: 7.5}\n  j: {input: 0.75, output: 3.75}\n", "dev_c")
+    for name in ("dev_b", "dev_c"):
+        s = json.loads((project / "results" / name / "summary.json").read_text(encoding="utf-8"))
+        s["compare_to"] = "dev_a"
+        (project / "results" / name / "summary.json").write_text(json.dumps(s), encoding="utf-8")
+    build_report()
+    rows = {line.split("|")[1].strip(): line for line in (project / "results" / "SUMMARY.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("| dev_")}
+    assert "priced from another pricing.yaml" not in rows["dev_b"]
+    assert "priced from another pricing.yaml" in rows["dev_c"]
+
+
 def test_failed_questions_are_flagged_and_what_they_cost_is_kept(project):
     class FailsAfterCalling(FakeSystem):
         def run(self, question, scope):

@@ -123,6 +123,78 @@ def test_placeholder_detection_ignores_identifiers(tmp_path):
     assert empty == ["section 1 (Hypothesis) has no content"]
 
 
+def _section_problems(tmp_path, bullet_lines):
+    """Sections 2-4 hold a plain bullet; section 1 holds `bullet_lines` (a string of lines)."""
+    body = f"## 1. x\n\n{bullet_lines}\n\n" + "".join(f"## {n}. x\n\n- plain\n\n" for n in range(2, 5))
+    return cards.problems(write(tmp_path / "c.md", body))
+
+
+@pytest.mark.parametrize("bullet", [
+    "- a clause with a blank `___` in it",                       # a code span quoting a blank
+    "- a clause with a blank `__`",
+    "- the clause \"___ 원\" is blank",                          # a double-quoted blank (straight quotes)
+    "- the clause “___ 원” is blank",                            # curly quotes
+    "- `_private_`, `dev_004_x` and `__init__`",
+    "- a code span `x` and a quoted \"___\" and `___` together",
+])
+def test_f_a_blank_quoted_in_a_code_span_or_double_quotes_is_prose_not_a_placeholder(tmp_path, bullet):
+    assert _section_problems(tmp_path, bullet) == []
+
+
+def test_f_a_fenced_block_is_not_read_as_card_text(tmp_path):
+    fenced = "- the form reads:\n\n```\n- 성명: ___\n- 금액: ___ 원\n```\n"
+    assert _section_problems(tmp_path, fenced) == []
+    unclosed = "- the form reads:\n\n```\n- 금액: ___ 원\n"  # no closing fence: nothing is hidden
+    assert _section_problems(tmp_path, unclosed)
+
+
+@pytest.mark.parametrize("bullet", [
+    "- at least __ questions",
+    "- gain of _N_ questions",
+    "- _describe the hypothesis_",
+    "- a `code span` and then __ questions",                     # a code span elsewhere hides nothing
+    "- a `code span` and then _N_ questions",
+    "- the clause \"x\" holds __ questions",                     # a quote elsewhere hides nothing
+    "- the clause \"___\" and also __ questions",
+    "- \"unbalanced quote and a blank __ questions",             # one quote is no pair
+    "- _the whole line, `with a code span`, is a placeholder_",
+    "- a blank in a quote \"__\" and an italic _N_",            # quotes exempt the blank, not an italic span
+])
+def test_f_a_real_placeholder_still_fails_beside_code_spans_and_quotes(tmp_path, bullet):
+    assert _section_problems(tmp_path, bullet)
+
+
+def test_f_the_refusal_names_the_placeholder_when_the_cut_line_hides_it(tmp_path):
+    long = "- a long line of ordinary words, with a `code span` in it, that runs on and on and on and on, then __ questions"
+    [problem] = _section_problems(tmp_path, long)
+    assert problem.startswith("section 1 (Hypothesis) still has placeholders: - a long line")
+    assert problem.endswith("… (read as a placeholder: '__')")  # the line is cut at 70 characters before the blank
+    [short] = _section_problems(tmp_path, "- at least __ questions")
+    assert short == "section 1 (Hypothesis) still has placeholders: - at least __ questions"  # visible: nothing added
+
+
+def test_f_the_gates_line_reads_prose_too(tmp_path):
+    def gates(answer):
+        card = write(tmp_path / "c.md", f"## 5. r\n\n- Gates passed? {answer}\n")
+        return cards.gates_problem(card)
+    assert gates("yes, the clause `___` is blank") is None
+    assert gates("yes, the clause \"___ 원\" is blank") is None
+    assert gates("_yes / no_") == "the `Gates passed?` line of section 5 is not filled in"
+    assert gates("yes `x` __") == "the `Gates passed?` line of section 5 is not filled in"
+
+
+def test_f_the_template_blanks_are_never_inside_code_spans_or_quotes():
+    """What lets the exemption stay narrow: if the template ever wrote a blank inside backticks or double quotes, a
+    filled card could keep it and pass."""
+    import re
+    text = (TEMPLATE / "experiments" / "_TEMPLATE.md").read_text(encoding="utf-8")
+    body = text.split("-->", 1)[1]
+    for line in body.splitlines():
+        if line.startswith("- ") and re.search(r"_{2,}", line):
+            stripped = re.sub(r"`[^`\n]*`|\"[^\"\n]*\"|“[^”\n]*”", "", line)
+            assert re.search(r"_{2,}", stripped), line
+
+
 def test_gate_exempts_the_baseline_and_smoke_tests_but_not_variants(proj):
     base = load_config(proj / "configs" / "baseline.yaml")
     assert cards.gate(base, proj) == {}                                    # baseline and noise reruns: changed is empty

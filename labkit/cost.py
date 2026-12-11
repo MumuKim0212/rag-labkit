@@ -45,6 +45,35 @@ def call_usd(call: dict, prices: dict) -> float:
     return (call.get("input_tokens", 0) * p["input"] + call.get("output_tokens", 0) * p.get("output", 0)) / 1e6
 
 
+def prices_used(calls: list[dict], prices: dict) -> dict:
+    """The price of each model that appears in `calls`: {model: {"input": ..., "output": ...}}, USD per 1M tokens,
+    as `call_usd` reads them (a missing `output` is 0). What a result was costed with, so that two results are
+    compared by the prices they used and not by the whole pricing file (a comment, or a model neither of them called,
+    is not a price change)."""
+    return {model: {"input": prices[model]["input"], "output": prices[model].get("output", 0)}
+            for model in sorted({call["model"] for call in calls})}
+
+
+def price_differences(a: dict, b: dict) -> list[str] | None:
+    """Were two summaries costed from different prices? None: no (or nothing to say). Otherwise the models both used
+    whose price differs, as `["m: 0.75/3.75 vs 1.5/7.5"]` (input/output per 1M tokens, `a` first). A model only one
+    of them used is no reason to differ. A summary written before `prices_used` existed only has `pricing_hash`, the
+    hash of the whole file, so against such a summary the answer is that hash's: `[]` (they differ, no model can be
+    named) or None (same file)."""
+    used_a, used_b = a.get("prices_used"), b.get("prices_used")
+    if isinstance(used_a, dict) and isinstance(used_b, dict):
+        out = [f"{model}: {_price_text(used_a[model])} vs {_price_text(used_b[model])}"
+               for model in sorted(used_a.keys() & used_b.keys()) if used_a[model] != used_b[model]]
+        return out or None
+    if a.get("pricing_hash") and b.get("pricing_hash") and a["pricing_hash"] != b["pricing_hash"]:
+        return []
+    return None
+
+
+def _price_text(price: dict) -> str:
+    return f"{price.get('input')}/{price.get('output')}"
+
+
 def calls_of(steps) -> list[dict]:
     """Recorded calls in a run's `steps` ({"calls": [...], ...}); empty when nothing was recorded."""
     return list((steps or {}).get("calls", [])) if isinstance(steps, dict) else []

@@ -526,16 +526,22 @@ def _index_dir_fn(project: dict, root: Path | None):
                                                                           scope=scope)
 
 
-def _index_build_usd(cfg: dict, scopes: set, prices: dict, index_dir_fn):
-    if index_dir_fn is None:
+def _index_builds(cfg: dict, scopes: set, index_dir_fn) -> list[list[dict]] | None:
+    """The recorded calls of the index build of each scope; None when they are not known (no `index_dir`, no scope, or
+    a scope without a build.json: one scope unknown makes the total unknown, a partial sum would pass for the whole)."""
+    if index_dir_fn is None or not scopes:
         return None
-    total = 0.0
+    builds = []
     for scope in scopes:
         build = Path(index_dir_fn(cfg, scope)) / "build.json"
-        if not build.exists():  # one scope unknown makes the total unknown: a partial sum would pass for the whole
+        if not build.exists():
             return None
-        total += cost.totals(json.loads(build.read_text(encoding="utf-8")).get("calls", []), prices)["usd"]
-    return round(total, 6) if scopes else None
+        builds.append(json.loads(build.read_text(encoding="utf-8")).get("calls", []))
+    return builds
+
+
+def _index_build_usd(builds: list[list[dict]] | None, prices: dict):
+    return None if builds is None else round(sum(cost.totals(calls, prices)["usd"] for calls in builds), 6)
 
 
 def _first_card_record(rows: list[dict]) -> dict | None:
@@ -657,8 +663,12 @@ def evaluate_experiment(experiment: str, *, with_runs: bool = False, final: bool
     graded = [m for m in metrics if m.get("correctness") is not None]
     n = len(runs)
     counted = {r["run_id"] for r in runs}  # the run each question is scored on
-    wasted = cost.totals([c for r in attempts if r["run_id"] not in counted for c in cost.calls_of(r.get("steps"))],
-                         prices)  # failed, superseded, and smoke-test attempts: paid for, but in no score
+    wasted_calls = [c for r in attempts if r["run_id"] not in counted for c in cost.calls_of(r.get("steps"))]
+    wasted = cost.totals(wasted_calls, prices)  # failed, superseded, and smoke-test attempts: paid for, but in no score
+    index_builds = _index_builds(cfg, {scope_of(items[r["qid"]], cfg) for r in runs}, index_dir_fn)
+    # the price of every model any of these costs used: what compare and report read, not the whole pricing file
+    used = cost.prices_used([*run_calls, *judge_calls, *regrade_calls, *wasted_calls,
+                             *(c for calls in index_builds or [] for c in calls)], prices)
     git_of = [((r["config"] or {}).get("environment") or {}).get("git") or {} for r in runs]
     commits = sorted({g.get("commit") or "" for g in git_of} - {""})
     # the code each scored run came from: the commit, plus a hash of any uncommitted edits (labkit.repro);
@@ -704,7 +714,8 @@ def evaluate_experiment(experiment: str, *, with_runs: bool = False, final: bool
         "n_graded": len(graded),
         "max_score": max_score,
         "project_settings": scoring_settings(project),  # labkit.yaml as it was when scored (compare and report read it)
-        "pricing_hash": file_hash(pricing_path(root)) if pricing_path(root).is_file() else None,
+        "pricing_hash": file_hash(pricing_path(root)) if pricing_path(root).is_file() else None,  # the whole file
+        "prices_used": used,  # {model: {input, output}} of the models costed above: compare and report use this first
         "index_key": cfg.get("index_key"),
         "file_hashes": cfg.get("file_hashes"),
         "file_check": {"changed_since_run": changed_since(cfg.get("file_hashes"), Path(root or project_root()))},
@@ -730,8 +741,7 @@ def evaluate_experiment(experiment: str, *, with_runs: bool = False, final: bool
             "usd_by_model": {k: round(v, 6) for k, v in run_cost["usd_by_model"].items()},
             "judge_usd": round(judge_cost["usd"], 6),  # grading the scored runs; not in total_usd
             "judge_regrade_usd": round(regrade_cost["usd"], 6),  # `labkit grade --suffix ...` passes (judge noise)
-            "index_build_usd": _index_build_usd(cfg, {scope_of(items[r["qid"]], cfg) for r in runs}, prices,
-                                                index_dir_fn),
+            "index_build_usd": _index_build_usd(index_builds, prices),
             "input_tokens": run_cost["input_tokens"],
             "output_tokens": run_cost["output_tokens"],
             "thinking_tokens": run_cost["thinking_tokens"],
@@ -890,9 +900,9 @@ def build_report(results_dir: Path | None = None, md_path: Path | None = None, h
         base = by_name.get(s.get("compare_to"))
         if base and base is not s and _not_comparable(s, base):
             unlike[s["experiment"]] = _not_comparable(s, base)
-    repriced = {s["experiment"] for s in summaries  # costed from another pricing.yaml than its comparison baseline
-                if (base := by_name.get(s.get("compare_to"))) and base is not s and s.get("pricing_hash")
-                and base.get("pricing_hash") and s["pricing_hash"] != base["pricing_hash"]}
+    repriced = {s["experiment"] for s in summaries  # priced differently from its comparison baseline (cost.price_differences)
+                if (base := by_name.get(s.get("compare_to"))) and base is not s
+                and cost.price_differences(s, base) is not None}
     other_kind = {s["experiment"] for s in summaries
                   if (base := by_name.get(s.get("compare_to"))) and base is not s and _other_kind(s, base)}
     md_path = md_path or results_dir / "SUMMARY.md"
